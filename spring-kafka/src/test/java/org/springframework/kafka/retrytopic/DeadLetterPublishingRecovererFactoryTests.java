@@ -1,5 +1,6 @@
 /*
  * Copyright 2018-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -143,6 +144,154 @@ class DeadLetterPublishingRecovererFactoryTests {
 		Header timestampHeader = producerRecord.headers().lastHeader(RetryTopicHeaders.DEFAULT_HEADER_BACKOFF_TIMESTAMP);
 		assertThat(timestampHeader).isNotNull();
 		assertThat(new BigInteger(timestampHeader.value()).longValue()).isEqualTo(failureTimestamp + 1000L);
+	}
+
+	@Test
+	void shouldDefaultToOneWhenNegativeAttemptsProvided() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, ByteBuffer.allocate(Integer.BYTES)
+				.putInt(Integer.MIN_VALUE).array());
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 1, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 1, e, originalTimestamp);
+	}
+
+	@Test
+	void shouldDefaultToOneWhenZeroAttemptsProvided() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, ByteBuffer.allocate(Integer.BYTES)
+				.putInt(0).array());
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 1, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 1, e, originalTimestamp);
+	}
+
+	@Test
+	void shouldDefaultToOneWhenIntegerMaxAttemptsProvided() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, ByteBuffer.allocate(Integer.BYTES)
+				.putInt(Integer.MAX_VALUE).array());
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 1, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 1, e, originalTimestamp);
+	}
+
+	@Test
+	void shouldDecodeLegacyHighBitHeaderAsUnsigned() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		// must decode to unsigned 128, not sign-extended -128.
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, new byte[] { (byte) 0x80 });
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 128, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 128, e, originalTimestamp);
+	}
+
+	@Test
+	void shouldDefaultToOneWhenMalformedAttemptsHeaderLengthProvided() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, new byte[] { 0x01, 0x02 });
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 1, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 1, e, originalTimestamp);
+	}
+
+	@Test
+	void shouldDefaultToOneWhenNullAttemptsHeaderValueProvided() {
+		RuntimeException e = new RuntimeException();
+		ConsumerRecord consumerRecord = new ConsumerRecord(testTopic, 0, 0, key, value);
+		consumerRecord.headers().add(new RecordHeader(RetryTopicHeaders.DEFAULT_HEADER_ATTEMPTS, null));
+		consumerRecord.headers().add(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP, this.originalTimestampBytes);
+
+		given(destinationTopicResolver.resolveDestinationTopic(testTopic, 1, e, originalTimestamp))
+				.willReturn(destinationTopic);
+		given(destinationTopic.isNoOpsTopic()).willReturn(false);
+		given(destinationTopic.getDestinationName()).willReturn(testRetryTopic);
+		given(destinationTopicResolver.getDestinationTopicByName(testRetryTopic)).willReturn(destinationTopic);
+		willReturn(kafkaOperations).given(destinationTopic).getKafkaOperations();
+		given(kafkaOperations.send(any(ProducerRecord.class))).willReturn(listenableFuture);
+
+		DeadLetterPublishingRecovererFactory factory = new DeadLetterPublishingRecovererFactory(
+				this.destinationTopicResolver);
+		factory.create().accept(consumerRecord, e);
+
+		then(destinationTopicResolver)
+				.should(times(2))
+				.resolveDestinationTopic(testTopic, 1, e, originalTimestamp);
 	}
 
 	@Test

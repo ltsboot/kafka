@@ -1,5 +1,6 @@
 /*
  * Copyright 2019-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -269,7 +270,7 @@ public class ReactiveKafkaProducerTemplateTransactionIntegrationTests {
 				.onErrorResume(error -> reactiveKafkaProducerTemplate.transactionManager()
 						.abort()
 						.then(Mono.error(error))))
-				.expectErrorMatches(throwable -> throwable instanceof KafkaException &&
+				.expectErrorMatches(throwable -> throwable instanceof IllegalStateException &&
 						throwable.getMessage().equals("TransactionalId reactive.transaction: Invalid transition " +
 								"attempted from state READY to state ABORTING_TRANSACTION"))
 				.verify(DEFAULT_VERIFY_TIMEOUT);

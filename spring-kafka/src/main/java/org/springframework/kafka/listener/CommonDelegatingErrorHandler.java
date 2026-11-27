@@ -1,5 +1,6 @@
 /*
  * Copyright 2021 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -76,8 +77,7 @@ public class CommonDelegatingErrorHandler implements CommonErrorHandler {
 
 	private void updateClassifier(Map<Class<? extends Throwable>, CommonErrorHandler> delegates) {
 		Map<Class<? extends Throwable>, Boolean> classifications = delegates.keySet().stream()
-			.map(commonErrorHandler -> Map.entry(commonErrorHandler, true))
-			.collect(Collectors.toMap(Entry::getKey, Entry::getValue));
+				.collect(Collectors.toMap(type -> type, type -> Boolean.TRUE));
 		this.classifier = new BinaryExceptionClassifier(classifications);
 	}
 

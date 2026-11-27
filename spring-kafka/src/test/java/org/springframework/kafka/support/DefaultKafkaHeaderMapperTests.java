@@ -1,5 +1,6 @@
 /*
  * Copyright 2017-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -319,6 +320,44 @@ public class DefaultKafkaHeaderMapperTests {
 				.doesNotContainKey("foa")
 				.containsKey(KafkaHeaders.DELIVERY_ATTEMPT)
 				.containsKey("baz");
+	}
+
+	@Test
+	void subpackagesOfDefaultsAreNotTrustedTransitively() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted("java.util.logging.FileHandler")).isFalse();
+		assertThat(mapper.trusted("java.lang.reflect.Method")).isFalse();
+		assertThat(mapper.trusted("java.util.concurrent.ForkJoinPool")).isFalse();
+		assertThat(mapper.trusted("org.springframework.util.xml.DomUtils")).isFalse();
+
+		RecordHeaders recordHeaders = new RecordHeaders();
+		recordHeaders.add(new RecordHeader(DefaultKafkaHeaderMapper.JSON_TYPES,
+				"{\"evil\":\"java.util.concurrent.ForkJoinPool\"}".getBytes(StandardCharsets.UTF_8)));
+		recordHeaders.add(new RecordHeader("evil", "{}".getBytes(StandardCharsets.UTF_8)));
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(recordHeaders, headers);
+		assertThat(headers.get("evil")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("evil")).getUntrustedType())
+				.isEqualTo("java.util.concurrent.ForkJoinPool");
+	}
+
+	@Test
+	void exactMatchAgainstDefaultsStillWorks() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted("java.util.HashMap")).isTrue();
+		assertThat(mapper.trusted("java.lang.String")).isTrue();
+		assertThat(mapper.trusted("java.util.UUID")).isTrue();
+		assertThat(mapper.trusted("org.springframework.util.LinkedMultiValueMap")).isTrue();
+	}
+
+	@Test
+	void userAddedSubpackagesMustBeAddedExplicitly() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		mapper.addTrustedPackages("com.acme");
+		assertThat(mapper.trusted("com.acme.OrderEvent")).isTrue();
+		assertThat(mapper.trusted("com.acme.events.OrderEvent")).isFalse();
+		mapper.addTrustedPackages("com.acme.events");
+		assertThat(mapper.trusted("com.acme.events.OrderEvent")).isTrue();
 	}
 
 	public static final class Foo {

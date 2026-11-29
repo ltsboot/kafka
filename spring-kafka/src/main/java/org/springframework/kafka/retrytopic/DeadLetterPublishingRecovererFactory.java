@@ -41,6 +41,7 @@ import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.SeekUtils;
 import org.springframework.kafka.listener.TimestampedException;
 import org.springframework.kafka.support.KafkaHeaders;
+import org.springframework.lang.Nullable;
 import org.springframework.util.Assert;
 
 /**
@@ -348,9 +349,19 @@ public class DeadLetterPublishingRecovererFactory {
 				: consumerRecord.timestamp();
 	}
 
+	@Nullable
 	private Header getOriginaTimeStampHeader(ConsumerRecord<?, ?> consumerRecord) {
-		return consumerRecord.headers()
-					.lastHeader(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP);
+		Header header = consumerRecord.headers()
+				.lastHeader(RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP);
+		if (header != null) {
+			byte[] value = header.value();
+			if (value == null || value.length == 0 || value.length > Long.BYTES) {
+				LOGGER.debug(() -> "Unexpected length for " + RetryTopicHeaders.DEFAULT_HEADER_ORIGINAL_TIMESTAMP
+						+ " header: " + (value == null ? "null" : value.length) + "; using record timestamp");
+				return null;
+			}
+		}
+		return header;
 	}
 
 	private enum ListenerExceptionLoggingStrategy {

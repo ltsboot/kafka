@@ -1,5 +1,6 @@
 /*
  * Copyright 2019-2021 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -206,8 +207,7 @@ public class DelegatingDeserializer implements Deserializer<Object> {
 			this.delegates.put(key, deserializer);
 			return deserializer;
 		}
-		catch (IllegalStateException | ClassNotFoundException | LinkageError e) {
-			this.delegates.put(key, Serdes.serdeFrom(byte[].class).deserializer());
+		catch (IllegalStateException | IllegalArgumentException | ClassNotFoundException | LinkageError e) {
 			return null;
 		}
 	}

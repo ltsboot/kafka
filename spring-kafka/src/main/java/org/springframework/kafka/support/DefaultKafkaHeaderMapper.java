@@ -82,6 +82,27 @@ public class DefaultKafkaHeaderMapper extends AbstractKafkaHeaderMapper {
 					"org.springframework.util"
 			);
 
+	/**
+	 * Types that are never trusted for header deserialization, even when their package is
+	 * trusted, because constructing them from an untrusted header value has a network side
+	 * effect. For example, deserializing a {@code java.net.InetAddress} calls
+	 * {@code InetAddress.getByName()}, which performs a DNS lookup during deserialization.
+	 * Such headers are returned to the application as a {@link NonTrustedHeaderType}.
+	 */
+	private static final Set<String> UNTRUSTED_TYPES = new HashSet<>(Arrays.asList(
+			"java.net.InetAddress",
+			"java.net.Inet4Address",
+			"java.net.Inet6Address",
+			"java.net.InetSocketAddress"
+	));
+
+	/**
+	 * The maximum number of array dimensions in a trusted header type; the JVM does not
+	 * allow more than 255. Resolving a type with more dimensions than this is rejected
+	 * because it can exhaust the stack of the consumer thread.
+	 */
+	private static final int MAX_ARRAY_DIMENSIONS = 255;
+
 	private static final List<String> DEFAULT_TO_STRING_CLASSES =
 			Arrays.asList(
 					"org.springframework.util.MimeType",
@@ -252,6 +273,13 @@ public class DefaultKafkaHeaderMapper extends AbstractKafkaHeaderMapper {
 	 * If any of the supplied packages is {@code "*"}, all packages are trusted.
 	 * If a class for a non-trusted package is encountered, the header is returned to the
 	 * application with value of type {@link NonTrustedHeaderType}.
+	 * <p>
+	 * A small set of types whose construction has a network side effect
+	 * ({@code java.net.InetAddress}, {@code java.net.Inet4Address},
+	 * {@code java.net.Inet6Address} and {@code java.net.InetSocketAddress}, since
+	 * deserializing them performs a DNS lookup) is never trusted, even if {@code java.net}
+	 * or {@code "*"} is trusted; such headers, and arrays of them, are always returned as a
+	 * {@link NonTrustedHeaderType}.
 	 * @param packagesToTrust the packages to trust.
 	 */
 	public void addTrustedPackages(String... packagesToTrust) {
@@ -422,7 +450,44 @@ public class DefaultKafkaHeaderMapper extends AbstractKafkaHeaderMapper {
 		if (TRUSTED_ARRAY_TYPES.contains(requestedType)) {
 			return true;
 		}
-		String type = requestedType.startsWith("[") ? requestedType.substring(2) : requestedType;
+		String type = requestedType;
+		int start = 0;
+		int end = type.length();
+		int dimensions = 0;
+		// Iteratively reduce the type to its element class name between start and end,
+		// counting array dimensions across JVM ("[L...;"), source ("...[]"), and mixed
+		// array notations resolved by ClassUtils.forName.
+		boolean changed = true;
+		while (changed) {
+			changed = false;
+			while (start < end && type.charAt(start) == '[') {
+				start++;
+				dimensions++;
+				changed = true;
+				if (dimensions > MAX_ARRAY_DIMENSIONS) {
+					return false;
+				}
+			}
+			while (end - 2 > start && type.charAt(end - 2) == '[' && type.charAt(end - 1) == ']') {
+				end -= 2;
+				dimensions++;
+				changed = true;
+				if (dimensions > MAX_ARRAY_DIMENSIONS) {
+					return false;
+				}
+			}
+			if (start < end && type.charAt(start) == 'L' && type.charAt(end - 1) == ';') {
+				start++;
+				end--;
+				changed = true;
+			}
+		}
+		if (start > 0 || end < type.length()) {
+			type = type.substring(start, end);
+		}
+		if (UNTRUSTED_TYPES.contains(type)) {
+			return false;
+		}
 		if (!this.trustedPackages.isEmpty()) {
 			int lastDot = type.lastIndexOf('.');
 			if (lastDot < 0) {

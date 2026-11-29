@@ -1,5 +1,6 @@
 /*
  * Copyright 2018-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -79,6 +80,7 @@ import kafka.utils.CoreUtils;
 import kafka.utils.TestUtils;
 import kafka.zk.ZkFourLetterWords;
 import kafka.zookeeper.ZooKeeperClient;
+import scala.Option;
 
 /**
  * An embedded Kafka Broker(s) and Zookeeper manager.
@@ -125,6 +127,8 @@ public class EmbeddedKafkaBroker implements InitializingBean, DisposableBean {
 
 	private static final Method BOUND_PORT_METHOD;
 
+	private static final Method CREATE_BROKER_CONFIG_METHOD;
+
 	static {
 		try {
 			Method method = KafkaServer.class.getDeclaredMethod("brokerState");
@@ -155,6 +159,31 @@ public class EmbeddedKafkaBroker implements InitializingBean, DisposableBean {
 			}
 		}
 		BOUND_PORT_METHOD = method;
+		Method createBrokerConfigMethod = null;
+		try {
+			createBrokerConfigMethod = TestUtils.class.getDeclaredMethod("createBrokerConfig",
+					int.class, String.class, boolean.class, boolean.class, int.class,
+					Option.class, Option.class, Option.class,
+					boolean.class, boolean.class, int.class, boolean.class, int.class, boolean.class, int.class,
+					Option.class, int.class, boolean.class, int.class, short.class, boolean.class);
+		}
+		catch (NoSuchMethodException | SecurityException e) {
+			try {
+				createBrokerConfigMethod = TestUtils.class.getDeclaredMethod("createBrokerConfig",
+						int.class, String.class, boolean.class, boolean.class, int.class,
+						Option.class, Option.class, Option.class,
+						boolean.class, boolean.class, int.class, boolean.class, int.class, boolean.class, int.class,
+						Option.class, int.class, boolean.class, int.class, short.class);
+			}
+			catch (NoSuchMethodException | SecurityException e1) {
+				IllegalStateException isx = new IllegalStateException(
+						"Failed to determine TestUtils.createBrokerConfig() method; client version: "
+								+ AppInfoParser.getVersion(), e);
+				isx.addSuppressed(e1);
+				throw isx; // NOSONAR
+			}
+		}
+		CREATE_BROKER_CONFIG_METHOD = createBrokerConfigMethod;
 	}
 
 	private final int count;
@@ -351,17 +380,17 @@ public class EmbeddedKafkaBroker implements InitializingBean, DisposableBean {
 		}
 		this.zkConnect = LOOPBACK + ":" + this.zookeeper.getPort();
 		this.kafkaServers.clear();
-		boolean userLogDir = this.brokerProperties.get(KafkaConfig.LogDirProp()) != null && this.count == 1;
+		boolean userLogDir = this.brokerProperties.get("log.dir") != null && this.count == 1;
 		for (int i = 0; i < this.count; i++) {
 			Properties brokerConfigProperties = createBrokerProperties(i);
-			brokerConfigProperties.setProperty(KafkaConfig.ReplicaSocketTimeoutMsProp(), "1000");
-			brokerConfigProperties.setProperty(KafkaConfig.ControllerSocketTimeoutMsProp(), "1000");
-			brokerConfigProperties.setProperty(KafkaConfig.OffsetsTopicReplicationFactorProp(), "1");
-			brokerConfigProperties.setProperty(KafkaConfig.ReplicaHighWatermarkCheckpointIntervalMsProp(),
+			brokerConfigProperties.setProperty("replica.socket.timeout.ms", "1000");
+			brokerConfigProperties.setProperty("controller.socket.timeout.ms", "1000");
+			brokerConfigProperties.setProperty("offsets.topic.replication.factor", "1");
+			brokerConfigProperties.setProperty("replica.high.watermark.checkpoint.interval.ms",
 					String.valueOf(Long.MAX_VALUE));
 			this.brokerProperties.forEach(brokerConfigProperties::put);
-			if (!this.brokerProperties.containsKey(KafkaConfig.NumPartitionsProp())) {
-				brokerConfigProperties.setProperty(KafkaConfig.NumPartitionsProp(), "" + this.partitionsPerTopic);
+			if (!this.brokerProperties.containsKey("num.partitions")) {
+				brokerConfigProperties.setProperty("num.partitions", "" + this.partitionsPerTopic);
 			}
 			if (!userLogDir) {
 				logDir(brokerConfigProperties);
@@ -390,7 +419,7 @@ public class EmbeddedKafkaBroker implements InitializingBean, DisposableBean {
 
 	private void logDir(Properties brokerConfigProperties) {
 		try {
-			brokerConfigProperties.put(KafkaConfig.LogDirProp(),
+			brokerConfigProperties.put("log.dir",
 					Files.createTempDirectory("spring.kafka." + UUID.randomUUID()).toString());
 		}
 		catch (IOException e) {
@@ -419,13 +448,29 @@ public class EmbeddedKafkaBroker implements InitializingBean, DisposableBean {
 	}
 
 	private Properties createBrokerProperties(int i) {
-		return TestUtils.createBrokerConfig(i, this.zkConnect, this.controlledShutdown,
-				true, this.kafkaPorts[i],
-				scala.Option.apply(null),
-				scala.Option.apply(null),
-				scala.Option.apply(null),
-				true, false, 0, false, 0, false, 0, scala.Option.apply(null), 1, false,
-				this.partitionsPerTopic, (short) this.count);
+		try {
+			if (CREATE_BROKER_CONFIG_METHOD.getParameterCount() == 21) {
+				return (Properties) CREATE_BROKER_CONFIG_METHOD.invoke(null,
+						i, this.zkConnect, this.controlledShutdown,
+						true, this.kafkaPorts[i],
+						Option.apply(null),
+						Option.apply(null),
+						Option.apply(null),
+						true, false, 0, false, 0, false, 0, Option.apply(null), 1, false,
+						this.partitionsPerTopic, (short) this.count, false);
+			}
+			return (Properties) CREATE_BROKER_CONFIG_METHOD.invoke(null,
+					i, this.zkConnect, this.controlledShutdown,
+					true, this.kafkaPorts[i],
+					Option.apply(null),
+					Option.apply(null),
+					Option.apply(null),
+					true, false, 0, false, 0, false, 0, Option.apply(null), 1, false,
+					this.partitionsPerTopic, (short) this.count);
+		}
+		catch (IllegalAccessException | IllegalArgumentException | InvocationTargetException e) {
+			throw new IllegalStateException("Failed to create broker config", e);
+		}
 	}
 
 	/**

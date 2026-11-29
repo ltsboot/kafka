@@ -1,5 +1,6 @@
 /*
  * Copyright 2016-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -45,6 +46,7 @@ import org.apache.kafka.common.Metric;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.OutOfOrderSequenceException;
 import org.apache.kafka.common.errors.ProducerFencedException;
 import org.apache.kafka.common.errors.TimeoutException;
@@ -1112,6 +1114,11 @@ public class DefaultKafkaProducerFactory<K, V> extends KafkaResourceFactory
 		@Override
 		public Map<MetricName, ? extends Metric> metrics() {
 			return this.delegate.metrics();
+		}
+
+		@Override
+		public Uuid clientInstanceId(Duration timeout) {
+			return this.delegate.clientInstanceId(timeout);
 		}
 
 		@Override

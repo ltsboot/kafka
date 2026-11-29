@@ -19,13 +19,16 @@ package org.springframework.kafka.support.serializer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.header.Headers;
@@ -37,6 +40,7 @@ import org.apache.kafka.common.serialization.BytesSerializer;
 import org.apache.kafka.common.serialization.Deserializer;
 import org.apache.kafka.common.serialization.IntegerDeserializer;
 import org.apache.kafka.common.serialization.IntegerSerializer;
+import org.apache.kafka.common.serialization.LongDeserializer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.apache.kafka.common.utils.Bytes;
@@ -136,7 +140,7 @@ public class DelegatingSerializationTests {
 		assertThat(serialized).isEqualTo(new byte[] { 'b', 'a', 'r' });
 		assertThat(deserializer.deserialize("foo", headers, serialized)).isEqualTo("bar");
 
-		// implicit Serdes
+		// implicit Serdes on serializer; deserializer requires explicit delegate
 		headers.remove(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR);
 		DelegatingSerializer spySe = spy(serializer);
 		serialized = spySe.serialize("foo", headers, 42L);
@@ -144,10 +148,9 @@ public class DelegatingSerializationTests {
 		verify(spySe, times(1)).trySerdes(42L);
 		assertThat(headers.lastHeader(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR).value())
 				.isEqualTo(Long.class.getName().getBytes());
-		DelegatingDeserializer spyDe = spy(deserializer);
-		assertThat(spyDe.deserialize("foo", headers, serialized)).isEqualTo(42L);
-		spyDe.deserialize("foo", headers, serialized);
-		verify(spyDe, times(1)).trySerdes(Long.class.getName());
+		assertThat(deserializer.deserialize("topic", headers, serialized)).isSameAs(serialized);
+		deserializer.addDelegate(Long.class.getName(), new LongDeserializer());
+		assertThat(deserializer.deserialize("topic", headers, serialized)).isEqualTo(42L);
 
 		// The DKHM will jsonize the value; test that we ignore the quotes
 		MessageHeaders messageHeaders = new MessageHeaders(
@@ -175,7 +178,7 @@ public class DelegatingSerializationTests {
 		assertThat(serialized).isEqualTo(new byte[] { 'b', 'a', 'r' });
 		assertThat(deserializer.deserialize("foo", headers, serialized)).isEqualTo("bar");
 
-		// implicit Serdes
+		// implicit Serdes on serializer; deserializer requires explicit delegate
 		headers.remove(DelegatingSerializer.KEY_SERIALIZATION_SELECTOR);
 		DelegatingSerializer spySe = spy(serializer);
 		serialized = spySe.serialize("foo", headers, 42L);
@@ -183,10 +186,9 @@ public class DelegatingSerializationTests {
 		verify(spySe, times(1)).trySerdes(42L);
 		assertThat(headers.lastHeader(DelegatingSerializer.KEY_SERIALIZATION_SELECTOR).value())
 				.isEqualTo(Long.class.getName().getBytes());
-		DelegatingDeserializer spyDe = spy(deserializer);
-		assertThat(spyDe.deserialize("foo", headers, serialized)).isEqualTo(42L);
-		spyDe.deserialize("foo", headers, serialized);
-		verify(spyDe, times(1)).trySerdes(Long.class.getName());
+		assertThat(deserializer.deserialize("topic", headers, serialized)).isSameAs(serialized);
+		deserializer.addDelegate(Long.class.getName(), new LongDeserializer());
+		assertThat(deserializer.deserialize("topic", headers, serialized)).isEqualTo(42L);
 
 		// The DKHM will jsonize the value; test that we ignore the quotes
 		MessageHeaders messageHeaders = new MessageHeaders(
@@ -201,13 +203,13 @@ public class DelegatingSerializationTests {
 
 	@Test
 	void testBadIncomingFallsBackToRawInput() {
-		DelegatingDeserializer spy = spy(new DelegatingDeserializer());
-		Headers headers = new RecordHeaders();
-		headers.add(new RecordHeader(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR, "junk".getBytes()));
-		byte[] data = "foo".getBytes();
-		assertThat(spy.deserialize("foo", headers, data)).isSameAs(data);
-		assertThat(spy.deserialize("foo", headers, data)).isSameAs(data);
-		verify(spy, times(2)).trySerdes("junk");
+		try (DelegatingDeserializer deserializer = new DelegatingDeserializer()) {
+			Headers headers = new RecordHeaders();
+			headers.add(new RecordHeader(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR, "junk".getBytes()));
+			byte[] data = "payload".getBytes();
+			assertThat(deserializer.deserialize("topic", headers, data)).isSameAs(data);
+			assertThat(deserializer.deserialize("topic", headers, data)).isSameAs(data);
+		}
 	}
 
 	@Test
@@ -219,6 +221,66 @@ public class DelegatingSerializationTests {
 			byte[] data = "payload".getBytes();
 			Object deserialized = deserializer.deserialize("topic", headers, data);
 			assertThat(deserialized).isSameAs(data);
+		}
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	void testSelectorForSerdesTypeWithoutDelegateFallsBackToRawInput() {
+		try (DelegatingDeserializer deserializer = new DelegatingDeserializer()) {
+			Map<String, Deserializer<?>> delegates =
+					(Map<String, Deserializer<?>>) ReflectionTestUtils.getField(deserializer, "delegates");
+			assertThat(delegates).isNotNull();
+			byte[] data = "payload".getBytes();
+			for (Class<?> type : new Class<?>[] { String.class, Integer.class, Long.class, byte[].class, UUID.class,
+					ByteBuffer.wrap(data).getClass() }) {
+				Headers headers = new RecordHeaders();
+				headers.add(new RecordHeader(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR,
+						type.getName().getBytes()));
+				assertThat(deserializer.deserialize("topic", headers, data)).isSameAs(data);
+			}
+			assertThat(delegates).isEmpty();
+		}
+	}
+
+	@Test
+	void testSerdesTypesWithClassNameSelectorsFromConfig() {
+		try (DelegatingSerializer serializer = new DelegatingSerializer();
+				DelegatingDeserializer deserializer = new DelegatingDeserializer()) {
+			deserializer.configure(Collections.singletonMap(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR_CONFIG,
+					Long.class.getName() + ":" + LongDeserializer.class.getName() + ", "
+							+ String.class.getName() + ":" + StringDeserializer.class.getName()), false);
+			Headers headers = new RecordHeaders();
+			byte[] serialized = serializer.serialize("topic", headers, 42L);
+			assertThat(deserializer.deserialize("topic", headers, serialized)).isEqualTo(42L);
+			headers = new RecordHeaders();
+			serialized = serializer.serialize("topic", headers, "payload");
+			assertThat(deserializer.deserialize("topic", headers, serialized)).isEqualTo("payload");
+			headers = new RecordHeaders();
+			serialized = serializer.serialize("topic", headers, 42);
+			assertThat(deserializer.deserialize("topic", headers, serialized)).isSameAs(serialized);
+		}
+	}
+
+	@Test
+	void testMissingSelectorHeaderThrowsIllegalStateException() {
+		try (DelegatingDeserializer deserializer = new DelegatingDeserializer()) {
+			Headers headers = new RecordHeaders();
+			byte[] data = "payload".getBytes();
+			assertThatIllegalStateException()
+					.isThrownBy(() -> deserializer.deserialize("topic", headers, data))
+					.withMessage("No '" + DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR + "' header present");
+		}
+	}
+
+	@Test
+	void testDeeplyNestedArraySelectorFallsBackToRawInput() {
+		try (DelegatingDeserializer deserializer = new DelegatingDeserializer()) {
+			Headers headers = new RecordHeaders();
+			String nestedArray = "[".repeat(5000) + "Ljava.lang.String;";
+			headers.add(new RecordHeader(DelegatingSerializer.VALUE_SERIALIZATION_SELECTOR, nestedArray.getBytes()));
+			byte[] data = "payload".getBytes();
+			assertThat(deserializer.deserialize("topic", headers, data)).isSameAs(data);
 		}
 	}
 

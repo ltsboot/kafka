@@ -1,5 +1,6 @@
 /*
  * Copyright 2016-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -2763,7 +2764,8 @@ public class KafkaMessageListenerContainer<K, V> // NOSONAR line count
 		}
 
 		public void checkDeser(final ConsumerRecord<K, V> record, String headerName) {
-			DeserializationException exception = ListenerUtils.getExceptionFromHeader(record, headerName, this.logger);
+			DeserializationException exception = SerializationUtils.getExceptionFromHeader(record, headerName,
+					this.logger);
 			if (exception != null) {
 				/*
 				 * Wrapping in a LEFE is not strictly correct, but required for backwards compatibility.

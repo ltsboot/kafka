@@ -11,6 +11,7 @@
 	<!-- Root Checks -->
 	<module name="RegexpHeader">
 		<property name="headerFile" value="${config_loc}/checkstyle-header.txt"/>
+		<property name="multiLines" value="3"/>
 		<property name="fileExtensions" value="java"/>
 	</module>
 	<module name="NewlineAtEndOfFile"/>

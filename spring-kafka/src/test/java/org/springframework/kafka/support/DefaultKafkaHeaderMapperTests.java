@@ -28,6 +28,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Timer;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
@@ -54,6 +56,8 @@ import org.springframework.util.MimeTypeUtils;
  *
  */
 public class DefaultKafkaHeaderMapperTests {
+
+	private static final AtomicBoolean STATIC_INIT_TARGET_INITIALIZED = new AtomicBoolean();
 
 	@Test
 	void testTrustedAndNot() {
@@ -487,6 +491,254 @@ public class DefaultKafkaHeaderMapperTests {
 		assertThat(mapper.trusted(repeat("[", 256) + "Ljava.lang.String;")).isFalse();
 	}
 
+	@Test
+	void deeplyNestedArrayTypeIsNotTrusted() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		String sourceType = "java.lang.String" + repeat("[]", 100_000);
+		String jvmType = repeat("[", 100_000) + "Ljava.lang.String;";
+		assertThat(mapper.trusted(sourceType)).isFalse();
+		assertThat(mapper.trusted(jvmType)).isFalse();
+
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(inboundHeaders(sourceType), headers);
+		assertThat(headers.get("host")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("host")).getUntrustedType()).isEqualTo(sourceType);
+	}
+
+	@Test
+	void classTypeIsNeverTrusted() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted("java.lang.Class")).isFalse();
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(jsonHeader("clazz", "java.lang.Class", "\"" + StaticInitTarget.class.getName() + "\""),
+				headers);
+		assertThat(headers.get("clazz")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("clazz")).getUntrustedType()).isEqualTo("java.lang.Class");
+		assertThat(STATIC_INIT_TARGET_INITIALIZED).isFalse();
+	}
+
+	@Test
+	void classTypeNotTrustedEvenWithWildcard() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		mapper.addTrustedPackages("*");
+		assertThat(mapper.trusted("java.lang.Class")).isFalse();
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(jsonHeader("clazz", "java.lang.Class", "\"" + StaticInitTarget.class.getName() + "\""),
+				headers);
+		assertThat(headers.get("clazz")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(STATIC_INIT_TARGET_INITIALIZED).isFalse();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "[Ljava.lang.Class;", "[[Ljava.lang.Class;", "java.lang.Class[]", "java.lang.Class[][]",
+			"[Ljava.lang.Class[];", "[Ljava.lang.Class;[]", "[L[Ljava.lang.Class;;" })
+	void classArrayAndMixedTypesAreNeverTrusted(String type) {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted(type)).isFalse();
+		String element = "\"" + StaticInitTarget.class.getName() + "\"";
+		String value = (type.startsWith("[[") || type.contains("[][]")) ? "[[" + element + "]]" : "[" + element + "]";
+		RecordHeaders recordHeaders = jsonHeader("clazz", type, value);
+
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(recordHeaders, headers);
+		assertThat(headers.get("clazz")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("clazz")).getUntrustedType()).isEqualTo(type);
+
+		mapper.addTrustedPackages("*");
+		assertThat(mapper.trusted(type)).isFalse();
+		Map<String, Object> wildcardHeaders = new HashMap<>();
+		mapper.toHeaders(recordHeaders, wildcardHeaders);
+		assertThat(wildcardHeaders.get("clazz")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(STATIC_INIT_TARGET_INITIALIZED).isFalse();
+	}
+
+	@Test
+	void classTypeViaNonTrustedHeaderTypeIsNeverTrusted() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		mapper.addTrustedPackages("*");
+		NonTrustedHeaderType upstream = new NonTrustedHeaderType(
+				("\"" + StaticInitTarget.class.getName() + "\"").getBytes(StandardCharsets.UTF_8), "java.lang.Class");
+		Headers recordHeaders = new RecordHeaders();
+		mapper.fromHeaders(new MessageHeaders(Collections.singletonMap("clazz", upstream)), recordHeaders);
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(recordHeaders, headers);
+		assertThat(headers.get("clazz")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("clazz")).getUntrustedType()).isEqualTo("java.lang.Class");
+		assertThat(STATIC_INIT_TARGET_INITIALIZED).isFalse();
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "org.springframework.util.ResizableByteArrayOutputStream",
+			"org.springframework.util.ConcurrentReferenceHashMap" })
+	void memoryAllocatingTypesAreNeverTrusted(String type) {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted(type)).isFalse();
+		assertThat(mapper.trusted("org.springframework.util.LinkedMultiValueMap")).isTrue();
+
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(jsonHeader("buffer", type, "1024"), headers);
+		assertThat(headers.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("buffer")).getUntrustedType()).isEqualTo(type);
+
+		headers = new HashMap<>();
+		mapper.toHeaders(jsonHeader("buffer", type, "\"1024\""), headers);
+		assertThat(headers.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+
+		mapper.addTrustedPackages("*");
+		assertThat(mapper.trusted(type)).isFalse();
+		headers = new HashMap<>();
+		mapper.toHeaders(jsonHeader("buffer", type, "1024"), headers);
+		assertThat(headers.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {
+			"[Lorg.springframework.util.ResizableByteArrayOutputStream;",
+			"[[Lorg.springframework.util.ResizableByteArrayOutputStream;",
+			"org.springframework.util.ResizableByteArrayOutputStream[]",
+			"org.springframework.util.ResizableByteArrayOutputStream[][]",
+			"[Lorg.springframework.util.ResizableByteArrayOutputStream[];",
+			"[Lorg.springframework.util.ResizableByteArrayOutputStream;[]",
+			"[L[Lorg.springframework.util.ResizableByteArrayOutputStream;;",
+			"[Lorg.springframework.util.ConcurrentReferenceHashMap;",
+			"[[Lorg.springframework.util.ConcurrentReferenceHashMap;",
+			"org.springframework.util.ConcurrentReferenceHashMap[]",
+			"org.springframework.util.ConcurrentReferenceHashMap[][]",
+			"[Lorg.springframework.util.ConcurrentReferenceHashMap[];",
+			"[Lorg.springframework.util.ConcurrentReferenceHashMap;[]",
+			"[L[Lorg.springframework.util.ConcurrentReferenceHashMap;;"
+	})
+	void memoryAllocatingArrayAndMixedTypesAreNeverTrusted(String type) {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted(type)).isFalse();
+		String value = (type.startsWith("[[") || type.contains("[][]")) ? "[[1024]]" : "[1024]";
+		RecordHeaders recordHeaders = jsonHeader("buffer", type, value);
+
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(recordHeaders, headers);
+		assertThat(headers.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("buffer")).getUntrustedType()).isEqualTo(type);
+
+		mapper.addTrustedPackages("*");
+		assertThat(mapper.trusted(type)).isFalse();
+		Map<String, Object> wildcardHeaders = new HashMap<>();
+		mapper.toHeaders(recordHeaders, wildcardHeaders);
+		assertThat(wildcardHeaders.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "org.springframework.util.ResizableByteArrayOutputStream",
+			"org.springframework.util.ConcurrentReferenceHashMap" })
+	void propagatedMemoryAllocatingTypeIsNeverTrusted(String type) {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		mapper.addTrustedPackages("*");
+		String payload = type.endsWith("ConcurrentReferenceHashMap") ? "{}" : "1024";
+		NonTrustedHeaderType upstream = new NonTrustedHeaderType(payload.getBytes(StandardCharsets.UTF_8), type);
+		Headers recordHeaders = new RecordHeaders();
+		mapper.fromHeaders(new MessageHeaders(Collections.singletonMap("buffer", upstream)), recordHeaders);
+		Map<String, Object> headers = new HashMap<>();
+		mapper.toHeaders(recordHeaders, headers);
+		assertThat(headers.get("buffer")).isInstanceOf(NonTrustedHeaderType.class);
+		assertThat(((NonTrustedHeaderType) headers.get("buffer")).getUntrustedType()).isEqualTo(type);
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = { "java.util.Timer", "[Ljava.util.Timer;", "[[Ljava.util.Timer;", "java.util.Timer[]",
+			"java.util.Timer[][]", "[Ljava.util.Timer[];", "[Ljava.util.Timer;[]", "[L[Ljava.util.Timer;;" })
+	void timerTypesAreNeverTrusted(String type) {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		assertThat(mapper.trusted(type)).isFalse();
+		assertThat(mapper.trusted("java.util.UUID")).isTrue();
+		mapper.addTrustedPackages("*");
+		assertThat(mapper.trusted(type)).isFalse();
+	}
+
+	@Test
+	void timerHeaderIsReturnedAsNonTrustedHeaderType() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		Map<String, Object> headers = new HashMap<>();
+		try {
+			mapper.toHeaders(jsonHeader("timer", "java.util.Timer", "{}"), headers);
+			assertThat(headers.get("timer")).isInstanceOf(NonTrustedHeaderType.class);
+			assertThat(((NonTrustedHeaderType) headers.get("timer")).getUntrustedType()).isEqualTo("java.util.Timer");
+
+			mapper.addTrustedPackages("*");
+			headers.clear();
+			mapper.toHeaders(jsonHeader("timer", "java.util.Timer", "{}"), headers);
+			assertThat(headers.get("timer")).isInstanceOf(NonTrustedHeaderType.class);
+		}
+		finally {
+			if (headers.get("timer") instanceof Timer) {
+				((Timer) headers.get("timer")).cancel();
+			}
+		}
+	}
+
+	@Test
+	void timerArrayHeaderIsReturnedAsNonTrustedHeaderType() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		String jvmType = Timer[].class.getName();
+		assertThat(jvmType).isEqualTo("[Ljava.util.Timer;");
+		byte[] value = "[{},{},{}]".getBytes(StandardCharsets.UTF_8);
+		RecordHeaders recordHeaders = new RecordHeaders();
+		recordHeaders.add(new RecordHeader(DefaultKafkaHeaderMapper.JSON_TYPES,
+				("{\"timers\":\"" + jvmType + "\"}").getBytes(StandardCharsets.UTF_8)));
+		recordHeaders.add(new RecordHeader("timers", value));
+		Map<String, Object> headers = new HashMap<>();
+		try {
+			mapper.toHeaders(recordHeaders, headers);
+			assertThat(headers.get("timers")).isInstanceOf(NonTrustedHeaderType.class);
+			NonTrustedHeaderType nonTrusted = (NonTrustedHeaderType) headers.get("timers");
+			assertThat(nonTrusted.getUntrustedType()).isEqualTo("[Ljava.util.Timer;");
+			assertThat(nonTrusted.getHeaderValue()).isEqualTo(value);
+
+			mapper.addTrustedPackages("*");
+			headers.clear();
+			mapper.toHeaders(jsonHeader("timers", "java.util.Timer[]", "[{},{},{}]"), headers);
+			assertThat(headers.get("timers")).isInstanceOf(NonTrustedHeaderType.class);
+			assertThat(((NonTrustedHeaderType) headers.get("timers")).getUntrustedType())
+					.isEqualTo("java.util.Timer[]");
+		}
+		finally {
+			if (headers.get("timers") instanceof Timer[]) {
+				for (Timer timer : (Timer[]) headers.get("timers")) {
+					if (timer != null) {
+						timer.cancel();
+					}
+				}
+			}
+		}
+	}
+
+	@Test
+	void propagatedTimerTypeIsNeverTrusted() {
+		DefaultKafkaHeaderMapper mapper = new DefaultKafkaHeaderMapper();
+		mapper.addTrustedPackages("*");
+		NonTrustedHeaderType upstream = new NonTrustedHeaderType("{}".getBytes(StandardCharsets.UTF_8),
+				"java.util.Timer");
+		Headers recordHeaders = new RecordHeaders();
+		mapper.fromHeaders(new MessageHeaders(Collections.singletonMap("timer", upstream)), recordHeaders);
+		Map<String, Object> headers = new HashMap<>();
+		try {
+			mapper.toHeaders(recordHeaders, headers);
+			assertThat(headers.get("timer")).isInstanceOf(NonTrustedHeaderType.class);
+			assertThat(((NonTrustedHeaderType) headers.get("timer")).getUntrustedType()).isEqualTo("java.util.Timer");
+		}
+		finally {
+			if (headers.get("timer") instanceof Timer) {
+				((Timer) headers.get("timer")).cancel();
+			}
+		}
+	}
+
+	private static RecordHeaders jsonHeader(String key, String type, String value) {
+		RecordHeaders recordHeaders = new RecordHeaders();
+		recordHeaders.add(new RecordHeader(DefaultKafkaHeaderMapper.JSON_TYPES,
+				("{\"" + key + "\":\"" + type + "\"}").getBytes(StandardCharsets.UTF_8)));
+		recordHeaders.add(new RecordHeader(key, value.getBytes(StandardCharsets.UTF_8)));
+		return recordHeaders;
+	}
+
 	private static String repeat(String value, int count) {
 		StringBuilder sb = new StringBuilder(value.length() * count);
 		for (int i = 0; i < count; i++) {
@@ -567,6 +819,14 @@ public class DefaultKafkaHeaderMapperTests {
 		@Override
 		public String toString() {
 			return "Bar [field=" + this.field + "]";
+		}
+
+	}
+
+	static class StaticInitTarget {
+
+		static {
+			STATIC_INIT_TARGET_INITIALIZED.set(true);
 		}
 
 	}

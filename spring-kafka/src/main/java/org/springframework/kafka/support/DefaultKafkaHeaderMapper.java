@@ -1,5 +1,6 @@
 /*
  * Copyright 2017-2022 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -234,8 +235,20 @@ public class DefaultKafkaHeaderMapper extends AbstractKafkaHeaderMapper {
 	}
 
 	/**
-	 * Add packages to the trusted packages list (default {@code java.util, java.lang}) used
-	 * when constructing objects from JSON.
+	 * Add packages to the trusted packages list used
+	 * when constructing objects from JSON. Trust is by
+	 * exact package match; a class is trusted only if
+	 * its declaring package appears in this list.
+	 * Subpackages are not trusted transitively, but add
+	 * them explicitly if needed.
+	 * <p>
+	 * By default, the following packages are trusted:
+	 * <ul>
+	 * <li>java.lang</li>
+	 * <li>java.net</li>
+	 * <li>java.util</li>
+	 * <li>org.springframework.util</li>
+	 * </ul>
 	 * If any of the supplied packages is {@code "*"}, all packages are trusted.
 	 * If a class for a non-trusted package is encountered, the header is returned to the
 	 * application with value of type {@link NonTrustedHeaderType}.
@@ -417,7 +430,7 @@ public class DefaultKafkaHeaderMapper extends AbstractKafkaHeaderMapper {
 			}
 			String packageName = type.substring(0, lastDot);
 			for (String trustedPackage : this.trustedPackages) {
-				if (packageName.equals(trustedPackage) || packageName.startsWith(trustedPackage + ".")) {
+				if (packageName.equals(trustedPackage)) {
 					return true;
 				}
 			}

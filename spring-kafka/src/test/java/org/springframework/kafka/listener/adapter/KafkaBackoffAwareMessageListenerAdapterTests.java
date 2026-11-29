@@ -1,5 +1,6 @@
 /*
  * Copyright 2019-2021 the original author or authors.
+ * Modifications Copyright 2026 the ltsboot contributors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.times;
 
 import java.math.BigInteger;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 
@@ -250,5 +252,77 @@ class KafkaBackoffAwareMessageListenerAdapterTests {
 				.backOffIfNecessary(context);
 
 		then(delegate).should(times(1)).onMessage(data, ack, consumer);
+	}
+
+	@Test
+	void shouldIgnoreBackoffHeaderWhenTimestampImpliesExcessivePause() {
+		// given - Long.MAX_VALUE as the backoff. This implies a pause of ~292M years
+		byte[] poisonBytes = BigInteger.valueOf(Long.MAX_VALUE).toByteArray();
+		given(data.headers()).willReturn(headers);
+		given(headers.lastHeader(RetryTopicHeaders.DEFAULT_HEADER_BACKOFF_TIMESTAMP))
+				.willReturn(header);
+		given(header.value()).willReturn(poisonBytes);
+
+		KafkaBackoffAwareMessageListenerAdapter<Object, Object> adapter =
+				new KafkaBackoffAwareMessageListenerAdapter<>(delegate, kafkaConsumerBackoffManager, listenerId, clock);
+
+		// when
+		adapter.onMessage(data, ack, consumer);
+
+		// then - backoff manager is never consulted, delegate still gets the record
+		then(kafkaConsumerBackoffManager).shouldHaveNoInteractions();
+		then(delegate).should(times(1)).onMessage(data, ack, consumer);
+	}
+
+	@Test
+	void shouldIgnoreBackoffHeaderWhenTimestampIsNegativeOrWouldUnderflow() {
+		long fixedNow = 1_700_000_000_000L;
+		Clock nonEpochClock = Clock.fixed(Instant.ofEpochMilli(fixedNow), ZoneId.systemDefault());
+		long[] negativeTimestamps = new long[] { -1L, Long.MIN_VALUE, Long.MIN_VALUE + fixedNow };
+
+		for (long ts : negativeTimestamps) {
+			given(data.headers()).willReturn(headers);
+			given(headers.lastHeader(RetryTopicHeaders.DEFAULT_HEADER_BACKOFF_TIMESTAMP))
+					.willReturn(header);
+			given(header.value()).willReturn(BigInteger.valueOf(ts).toByteArray());
+
+			KafkaBackoffAwareMessageListenerAdapter<Object, Object> adapter =
+					new KafkaBackoffAwareMessageListenerAdapter<>(delegate, kafkaConsumerBackoffManager,
+							listenerId, nonEpochClock);
+			adapter.onMessage(data, ack, consumer);
+		}
+
+		then(kafkaConsumerBackoffManager).shouldHaveNoInteractions();
+		then(delegate).should(times(negativeTimestamps.length)).onMessage(data, ack, consumer);
+	}
+
+	@Test
+	void shouldEnforceExactOneDayMaxBackoffBoundary() {
+		long fixedNow = 1_700_000_000_000L;
+		Clock nonEpochClock = Clock.fixed(Instant.ofEpochMilli(fixedNow), ZoneId.systemDefault());
+		long maxAllowedTs = fixedNow + Duration.ofDays(1).toMillis();
+
+		// At exact boundary: backoff manager IS consulted
+		given(data.headers()).willReturn(headers);
+		given(headers.lastHeader(RetryTopicHeaders.DEFAULT_HEADER_BACKOFF_TIMESTAMP)).willReturn(header);
+		given(header.value()).willReturn(BigInteger.valueOf(maxAllowedTs).toByteArray());
+		given(data.topic()).willReturn(testTopic);
+		given(data.partition()).willReturn(testPartition);
+		given(kafkaConsumerBackoffManager.createContext(maxAllowedTs, listenerId, topicPartition, consumer))
+				.willReturn(context);
+
+		KafkaBackoffAwareMessageListenerAdapter<Object, Object> adapter =
+				new KafkaBackoffAwareMessageListenerAdapter<>(delegate, kafkaConsumerBackoffManager,
+						listenerId, nonEpochClock);
+		adapter.onMessage(data, ack, consumer);
+
+		then(kafkaConsumerBackoffManager).should(times(1)).backOffIfNecessary(context);
+
+		// 1 ms beyond boundary: backoff manager is NOT consulted again
+		given(header.value()).willReturn(BigInteger.valueOf(maxAllowedTs + 1).toByteArray());
+		adapter.onMessage(data, ack, consumer);
+
+		then(kafkaConsumerBackoffManager).should(times(1)).backOffIfNecessary(context);
+		then(delegate).should(times(2)).onMessage(data, ack, consumer);
 	}
 }

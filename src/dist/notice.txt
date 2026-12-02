@@ -9,3 +9,6 @@ This product may include a number of subcomponents with separate
 copyright notices and license terms. Your use of the source code for
 these subcomponents is subject to the terms and conditions of the
 subcomponent's license, as noted in the license.txt file.
+
+This product includes modifications by the ltsboot contributors (https://github.com/ltsboot).
+ltsboot is an independent project. It is not affiliated with, endorsed by or sponsored by Broadcom Inc. or VMware, Inc.
